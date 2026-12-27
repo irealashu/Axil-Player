@@ -8,10 +8,7 @@ import com.axil.vlcplayer.model.DecoderPreference
 import com.axil.vlcplayer.model.PlayerTelemetry
 import com.axil.vlcplayer.model.PlayerUiState
 import com.axil.vlcplayer.model.TrackOption
-import com.axil.vlcplayer.nativebridge.AxilVideoEngine
-import com.axil.vlcplayer.nativebridge.ContainerFormat
-import com.axil.vlcplayer.nativebridge.EqPreset
-import com.axil.vlcplayer.nativebridge.HdrMode
+import com.axil.vlcplayer.nativebridge.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -148,7 +145,7 @@ class VlcPlaybackEngine(private val context: Context) {
 
         totalFrameSamples = 0L
         droppedFrameSamples = 0L
-        currentMediaKeyHash = AxilVideoEngine.mediaKeyHash(uri.toString())
+        currentMediaKeyHash = AxilEngine.mediaKeyHash(uri.toString())
 
         val media: Media = try {
             if (uri.scheme == "content") {
@@ -170,7 +167,7 @@ class VlcPlaybackEngine(private val context: Context) {
         val pref = _uiState.value.decoderPreference
         val useHw = pref != DecoderPreference.SOFTWARE_ALL_CODEC
         val isNet = uri.scheme != "content" && uri.scheme != "file"
-        val cacheMs = AxilVideoEngine.cacheWindowMs(_uiState.value.telemetry.resolutionTier, isNet, 0L)
+        val cacheMs = AxilEngine.cacheWindowMs(_uiState.value.telemetry.resolutionTier, isNet, 0L)
         media.setHWDecoderEnabled(useHw, pref == DecoderPreference.HARDWARE_ONLY)
         if (isNet) {
             media.addOption(":network-caching=$cacheMs")
@@ -217,7 +214,7 @@ class VlcPlaybackEngine(private val context: Context) {
     fun seekTo(targetMs: Long) {
         val mp = mediaPlayer ?: return
         val dur = mp.length.coerceAtLeast(_uiState.value.durationMs)
-        val clamped = AxilVideoEngine.seekTargetMs(targetMs, dur, 0L)
+        val clamped = AxilEngine.seekTargetMs(targetMs, dur, 0L)
         mp.time = clamped
         _uiState.update { it.copy(positionMs = clamped) }
     }
@@ -226,7 +223,7 @@ class VlcPlaybackEngine(private val context: Context) {
         val mp = mediaPlayer ?: return
         val cur = mp.time.coerceAtLeast(0L)
         val dur = mp.length.coerceAtLeast(_uiState.value.durationMs)
-        val target = AxilVideoEngine.seekTargetMs(cur, dur, deltaMs)
+        val target = AxilEngine.seekTargetMs(cur, dur, deltaMs)
         mp.time = target
         _uiState.update { it.copy(positionMs = target) }
     }
@@ -315,7 +312,7 @@ class VlcPlaybackEngine(private val context: Context) {
     fun applyEqPreset(preset: EqPreset) {
         val preamp = _uiState.value.eqPreampDb
         val bands = (0 until 10).map { band ->
-            AxilVideoEngine.eqBandDb(band, preset, preamp)
+            AxilEngine.eqBandDb(band, preset, preamp)
         }
         _uiState.update {
             it.copy(eqEnabled = true, eqPreset = preset, eqBandsDb = bands)
@@ -467,20 +464,20 @@ class VlcPlaybackEngine(private val context: Context) {
             else -> HdrMode.SDR
         }
 
-        val tier = AxilVideoEngine.resolutionTier(w, h)
-        val budgetUs = AxilVideoEngine.frameBudgetUs(fps, hdrMode)
-        val avSync = AxilVideoEngine.avSyncDecision(0L, _uiState.value.audioDelayMs * 1000L, budgetUs, 2000L)
+        val tier = AxilEngine.resolutionTier(w, h)
+        val budgetUs = AxilEngine.frameBudgetUs(fps, hdrMode)
+        val avSync = AxilEngine.avSyncDecision(0L, _uiState.value.audioDelayMs * 1000L, budgetUs, 2000L)
         val hwEnabled = _uiState.value.decoderPreference != DecoderPreference.SOFTWARE_ALL_CODEC
-        val decStrategy = AxilVideoEngine.decoderStrategy(tier, hdrMode, hwEnabled, codecId)
+        val decStrategy = AxilEngine.decoderStrategy(tier, hdrMode, hwEnabled, codecId)
         val bitDepth = if (hdrMode != HdrMode.SDR) 10 else 8
-        val bwKbps = AxilVideoEngine.estimatedBandwidthKbps(w, h, fps.toInt(), bitDepth, hdrMode)
-        val health = AxilVideoEngine.playbackHealthScore(
+        val bwKbps = AxilEngine.estimatedBandwidthKbps(w, h, fps.toInt(), bitDepth, hdrMode)
+        val health = AxilEngine.playbackHealthScore(
             dropped = droppedFrameSamples,
             total = totalFrameSamples.coerceAtLeast(1L),
             decodeUs = (budgetUs * 65L) / 100L,
             budgetUs = budgetUs
         )
-        val toneMappedNits = AxilVideoEngine.hdrToneMapNits(
+        val toneMappedNits = AxilEngine.hdrToneMapNits(
             inputNits = 1000,
             maxDisplayNits = 600,
             peakContentNits = if (hdrMode != HdrMode.SDR) 4000 else 100

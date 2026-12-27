@@ -27,6 +27,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.axil.vlcplayer.data.MediaLibraryRepository
 import com.axil.vlcplayer.model.VideoItem
+import com.axil.vlcplayer.nativebridge.*
 import com.axil.vlcplayer.player.VlcPlaybackEngine
 import com.axil.vlcplayer.ui.LibraryScreen
 import com.axil.vlcplayer.ui.PlayerScreen
@@ -126,7 +127,7 @@ class MainActivity : ComponentActivity() {
                         } else {
                             60
                         }
-                        val targetHz = com.axil.vlcplayer.nativebridge.AxilVideoEngine.optimalDisplayRefreshHz(
+                        val targetHz = AxilEngine.optimalDisplayRefreshHz(
                             playerState.telemetry.fps,
                             maxHz
                         )

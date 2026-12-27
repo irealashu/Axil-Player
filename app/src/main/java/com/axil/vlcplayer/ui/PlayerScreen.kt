@@ -81,9 +81,7 @@ import com.axil.vlcplayer.model.AspectRatioMode
 import com.axil.vlcplayer.model.DecoderPreference
 import com.axil.vlcplayer.model.PlayerTelemetry
 import com.axil.vlcplayer.model.PlayerUiState
-import com.axil.vlcplayer.nativebridge.AxilVideoEngine
-import com.axil.vlcplayer.nativebridge.EqPreset
-import com.axil.vlcplayer.nativebridge.HdrMode
+import com.axil.vlcplayer.nativebridge.*
 import com.axil.vlcplayer.player.VlcPlaybackEngine
 import com.axil.vlcplayer.ui.components.ClayAccentPill
 import com.axil.vlcplayer.ui.components.ClayCard
@@ -166,7 +164,7 @@ fun PlayerScreen(
                             onTap = { controlsVisible = !controlsVisible },
                             onDoubleTap = { offset ->
                                 if (state.isLocked) return@detectTapGestures
-                                val step = AxilVideoEngine.adaptiveSeekStepMs(state.durationMs, 1000L)
+                                val step = AxilEngine.adaptiveSeekStepMs(state.durationMs, 1000L)
                                 if (offset.x < viewportSize.width / 2f) {
                                     engine.seekByDelta(-step)
                                     gestureHudText = "-${step / 1000}s"
@@ -214,7 +212,7 @@ fun PlayerScreen(
                                 when (gestureMode) {
                                     GestureMode.BRIGHTNESS -> {
                                         gestureAccumPx -= dragAmount.y
-                                        val next = AxilVideoEngine.gestureLevel(
+                                        val next = AxilEngine.gestureLevel(
                                             startLevel = gestureStartVal,
                                             deltaPx = gestureAccumPx.toInt(),
                                             spanPx = (viewportSize.height / 2).coerceAtLeast(300),
@@ -230,7 +228,7 @@ fun PlayerScreen(
                                     GestureMode.VOLUME -> {
                                         gestureAccumPx -= dragAmount.y
                                         val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(15)
-                                        val next = AxilVideoEngine.gestureLevel(
+                                        val next = AxilEngine.gestureLevel(
                                             startLevel = gestureStartVal,
                                             deltaPx = gestureAccumPx.toInt(),
                                             spanPx = (viewportSize.height / 2).coerceAtLeast(300),
@@ -558,7 +556,7 @@ private fun PlayerControlsOverlay(
                 Text(formatTimeMs(state.durationMs), color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
             }
             val dur = state.durationMs.coerceAtLeast(1L)
-            val permille = AxilVideoEngine.scrubProgressPermille(state.positionMs, dur)
+            val permille = AxilEngine.scrubProgressPermille(state.positionMs, dur)
             Slider(
                 value = permille.toFloat(),
                 onValueChange = { onSeek((it.toLong() * dur) / 1000L) },

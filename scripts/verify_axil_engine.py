@@ -59,13 +59,18 @@ for abi, arch in (("arm64-v8a", "arm64"), ("x86_64", "x86_64")):
     info = targets.validate_android_elf_so(data, arch=arch)
     assert info["page_align"] == 0x4000, f"{abi} not 16KB aligned!"
     e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", data, 58)
-    assert e_shentsize == 64 and e_shnum >= 4 and e_shstrndx == 1, f"{abi} missing bionic section headers!"
+    assert e_shentsize == 64 and e_shnum == 7 and e_shstrndx == 6, (
+        f"{abi} expected Stage 10 7-section Bionic ELF64, got shentsize={e_shentsize} shnum={e_shnum} shstrndx={e_shstrndx}"
+    )
+    if arch == "arm64":
+        # Verify Stage 10 ARM64 x19/x20 register allocator save instruction
+        assert struct.pack("<I", 0xA9BF53F3) in data, "arm64 missing x19/x20 regalloc frame!"
     exports = info["exports"]
     for fn in EXPECTED_FUNCS:
         jni_sym = f"Java_com_axil_vlcplayer_nativebridge_AxilVideoEngine_{fn}"
         assert fn in exports, f"{abi} missing C export {fn}"
         assert jni_sym in exports, f"{abi} missing JNI export {jni_sym}"
-    print(f"[PASS] {abi}: {len(data)} bytes, 16KB aligned (0x4000), {len(EXPECTED_FUNCS)}/{len(EXPECTED_FUNCS)} JNI exports verified")
+    print(f"[PASS] {abi}: {len(data)} bytes, 16KB aligned (0x4000), 7 Bionic sections, {len(EXPECTED_FUNCS)}/{len(EXPECTED_FUNCS)} JNI exports verified")
 
 if "--elf-only" in sys.argv:
     sys.exit(0)

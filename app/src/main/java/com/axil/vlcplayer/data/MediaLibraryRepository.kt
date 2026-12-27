@@ -5,8 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
 import com.axil.vlcplayer.model.VideoItem
-import com.axil.vlcplayer.nativebridge.AxilVideoEngine
-import com.axil.vlcplayer.nativebridge.ContainerFormat
+import com.axil.vlcplayer.nativebridge.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -49,9 +48,9 @@ class MediaLibraryRepository(private val context: Context) {
                     val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
 
                     val container = sniffUriContainer(uri, title)
-                    val tier = AxilVideoEngine.resolutionTier(width, height)
-                    val bitrate = AxilVideoEngine.bitrateKbps(sizeBytes, durationMs)
-                    val keyHash = AxilVideoEngine.mediaKeyHash(uri.toString())
+                    val tier = AxilEngine.resolutionTier(width, height)
+                    val bitrate = AxilEngine.bitrateKbps(sizeBytes, durationMs)
+                    val keyHash = AxilEngine.mediaKeyHash(uri.toString())
 
                     items.add(
                         VideoItem(
@@ -82,7 +81,7 @@ class MediaLibraryRepository(private val context: Context) {
                 val buf = ByteArray(12)
                 val read = stream.read(buf)
                 if (read >= 6) {
-                    val detected = AxilVideoEngine.sniffContainer(buf)
+                    val detected = AxilEngine.sniffContainer(buf)
                     if (detected != ContainerFormat.UNKNOWN) return detected
                 }
             }

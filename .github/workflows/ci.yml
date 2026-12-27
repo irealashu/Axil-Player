@@ -57,8 +57,8 @@ jobs:
                   assert p in names, f"Missing {p}"
                   so = z.read(p)
                   e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", so, 58)
-                  assert e_shentsize == 64 and e_shnum >= 4 and e_shstrndx == 1
-                  print(f"[OK] {p}: {len(so)} bytes, bionic ELF64 headers valid")
+                  assert e_shentsize == 64 and e_shnum == 7 and e_shstrndx == 6
+                  print(f"[OK] {p}: {len(so)} bytes, 7-section Bionic ELF64 valid")
           EOF
 
       - name: Upload Debug APK Artifact

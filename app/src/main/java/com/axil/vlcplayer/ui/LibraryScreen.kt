@@ -51,7 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.axil.vlcplayer.model.VideoItem
-import com.axil.vlcplayer.nativebridge.ResolutionTier
+import com.axil.vlcplayer.nativebridge.*
 import com.axil.vlcplayer.ui.components.ClayAccentPill
 import com.axil.vlcplayer.ui.components.ClayCard
 import com.axil.vlcplayer.ui.theme.ClayAmber
@@ -266,7 +266,7 @@ private fun ClayVideoCard(item: VideoItem, onClick: () -> Unit) {
         thumb = withContext(Dispatchers.IO) {
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val (tw, th) = com.axil.vlcplayer.nativebridge.AxilVideoEngine.thumbnailDims(item.width, item.height, 240)
+                    val (tw, th) = AxilEngine.thumbnailDims(item.width, item.height, 240)
                     context.contentResolver.loadThumbnail(item.uri, Size(tw, th), null)
                 } else {
                     null
