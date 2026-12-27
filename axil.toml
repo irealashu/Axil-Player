@@ -1,0 +1,9 @@
+[package]
+name = "axil_vlc_player"
+version = "1.0.0"
+entry = "src/main.axil"
+target = "android"
+android_pkg = "com.axil.vlcplayer.nativebridge.AxilVideoEngine"
+android_lib = "axil_video_engine"
+
+[dependencies]

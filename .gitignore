@@ -1,0 +1,29 @@
+# Gradle & Android build outputs
+.gradle/
+build/
+app/build/
+local.properties
+captures/
+*.apk
+*.ap_
+*.aab
+*.dex
+
+# Keystores & signing secrets
+*.jks
+*.keystore
+
+# IDE & OS files
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Python & temporary CI compiler checkout
+__pycache__/
+*.pyc
+.axil-compiler/
+
+# Local agent harness
+.sim/
+.agent/

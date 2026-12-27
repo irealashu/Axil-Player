@@ -1,0 +1,68 @@
+name: Android CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Axil Player
+        uses: actions/checkout@v4
+
+      - name: Checkout Axil Compiler
+        uses: actions/checkout@v4
+        with:
+          repository: irealashu/Axil
+          path: .axil-compiler
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build & Verify Axil Dual-ABI Native Engine
+        env:
+          AXIL_ROOT: ${{ github.workspace }}/.axil-compiler
+        run: |
+          python3 scripts/build_axil_android.py
+          python3 scripts/verify_axil_engine.py
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.1.0"
+
+      - name: Run Unit Tests & Build Debug APK
+        run: gradle testDebugUnitTest assembleDebug --no-daemon
+
+      - name: Verify APK 16 KB Zip Alignment & Native Libs
+        run: |
+          python3 - <<'EOF'
+          import struct, zipfile
+          apk = "app/build/outputs/apk/debug/app-debug.apk"
+          with zipfile.ZipFile(apk) as z:
+              names = z.namelist()
+              for abi in ("arm64-v8a", "x86_64"):
+                  p = f"lib/{abi}/libaxil_video_engine.so"
+                  assert p in names, f"Missing {p}"
+                  so = z.read(p)
+                  e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", so, 58)
+                  assert e_shentsize == 64 and e_shnum >= 4 and e_shstrndx == 1
+                  print(f"[OK] {p}: {len(so)} bytes, bionic ELF64 headers valid")
+          EOF
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: axil-player-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk

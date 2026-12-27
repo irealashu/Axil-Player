@@ -1,0 +1,418 @@
+# ============================================================================
+# AxilVLC Native Video Engine (src/main.axil)
+# Compiles to 16 KB page-aligned arm64-v8a & x86_64 Android JNI .so (Zero NDK)
+# JNI Class: com.axil.vlcplayer.nativebridge.AxilVideoEngine
+# ============================================================================
+
+# 1. Resolution Tier Classifier
+# Returns: 0=SD, 1=720p HD, 2=1080p FHD, 3=1440p 2K, 4=4K UHD, 5=8K UHD
+::classifyResolutionTier(w, h) [
+  w > _cr_w
+  h > _cr_h
+  0 > _cr_res
+  _cr_w | ? [ >= 7000 : { 5 > _cr_res } | {
+    _cr_h | ? [ >= 4000 : { 5 > _cr_res } | {
+      _cr_w | ? [ >= 3500 : { 4 > _cr_res } | {
+        _cr_h | ? [ >= 2000 : { 4 > _cr_res } | {
+          _cr_w | ? [ >= 2400 : { 3 > _cr_res } | {
+            _cr_w | ? [ >= 1800 : { 2 > _cr_res } | {
+              _cr_w | ? [ >= 1200 : { 1 > _cr_res } | { 0 > _cr_res } ]
+            } ]
+          } ]
+        } ]
+      } ]
+    } ]
+  } ]
+  _cr_res
+]
+
+# 2. 8K HDR 60fps Frame Budget Calculator (microseconds)
+# fpsX100: e.g. 6000 for 60.00 fps, 5994 for 59.94 fps, 12000 for 120.00 fps
+# hdrFlags: 0=SDR, 1=HDR10, 2=HDR10+, 3=HLG, 4=DolbyVision
+::computeFrameBudgetUs(fpsX100, hdrFlags) [
+  fpsX100 > _fb_fps
+  hdrFlags > _fb_hdr
+  _fb_fps | ? [ <= 0 : { 6000 > _fb_fps } | { _fb_fps > _fb_fps } ]
+  100000000 | /+ _fb_fps > _fb_us
+  # Reserve 5% compositor headroom when HDR tone-mapping pipeline is active
+  _fb_hdr | ? [ > 0 : { _fb_us | * 95 | /+ 100 > _fb_us } | { _fb_us > _fb_us } ]
+  _fb_us
+]
+
+# 3. Real-Time A/V Sync Controller
+# Returns: 0=PRESENT, 1=HOLD, 2=DROP_FRAME, 3=HARD_RESYNC
+::computeAvSyncDecision(videoPtsUs, audioPtsUs, frameBudgetUs, jitterUs) [
+  videoPtsUs | - audioPtsUs > _av_diff
+  frameBudgetUs > _av_bud
+  jitterUs > _av_jit
+  _av_bud | ? [ <= 0 : { 16666 > _av_bud } | { _av_bud > _av_bud } ]
+  _av_bud | * 2 | + _av_jit > _av_hold_hi
+  0 | - _av_bud | - _av_jit > _av_drop_lo
+  _av_bud | * 12 > _av_resync_hi
+  0 | - _av_resync_hi > _av_resync_lo
+  0 > _av_act
+  _av_diff | ? [ > _av_resync_hi : { 3 > _av_act } | {
+    _av_diff | ? [ < _av_resync_lo : { 3 > _av_act } | {
+      _av_diff | ? [ > _av_hold_hi : { 1 > _av_act } | {
+        _av_diff | ? [ < _av_drop_lo : { 2 > _av_act } | { 0 > _av_act } ]
+      } ]
+    } ]
+  } ]
+  _av_act
+]
+
+# 4. Real-Time 8K60 Playback Health Score (0..100)
+::computePlaybackHealthScore(droppedFrames, totalFrames, decodeUs, budgetUs) [
+  droppedFrames > _ph_drop
+  totalFrames > _ph_tot
+  decodeUs > _ph_dec
+  budgetUs > _ph_bud
+  100 > _ph_score
+  _ph_tot | ? [ > 0 : {
+    _ph_drop | * 100 | /+ _ph_tot > _ph_dpct
+    _ph_dpct | * 2 > _ph_dpen
+    _ph_score | - _ph_dpen > _ph_score
+  } | { _ph_score > _ph_score } ]
+  _ph_bud | ? [ > 0 : {
+    _ph_dec | ? [ > _ph_bud : {
+      _ph_dec | - _ph_bud | * 50 | /+ _ph_bud > _ph_lpen
+      _ph_score | - _ph_lpen > _ph_score
+    } | { _ph_score > _ph_score } ]
+  } | { _ph_score > _ph_score } ]
+  _ph_score | ? [ < 0 : { 0 > _ph_score } | {
+    _ph_score | ? [ > 100 : { 100 > _ph_score } | { _ph_score > _ph_score } ]
+  } ]
+  _ph_score
+]
+
+# 5. 8K HDR Decoder Bandwidth Estimator (Kbps)
+# Estimates decoded pixel/bus bandwidth envelope in Kbps
+::estimateBandwidthKbps(width, height, fps, bitDepth, hdrFlags) [
+  width > _eb_w
+  height > _eb_h
+  fps > _eb_fps
+  bitDepth > _eb_bd
+  hdrFlags > _eb_hdr
+  _eb_bd | ? [ < 8 : { 8 > _eb_bd } | { _eb_bd > _eb_bd } ]
+  _eb_fps | ? [ <= 0 : { 60 > _eb_fps } | { _eb_fps > _eb_fps } ]
+  # YUV 4:2:0 = 1.5 samples per pixel; bits/sec / 1000 = Kbps
+  _eb_w | * _eb_h | * _eb_fps | /+ 1000 > _eb_kpx
+  _eb_kpx | * _eb_bd | * 3 | /+ 2 > _eb_raw_kbps
+  # Effective compressed 8K HDR stream envelope (~1/120th of raw YUV420)
+  _eb_raw_kbps | /+ 120 > _eb_est
+  _eb_hdr | ? [ > 0 : { _eb_est | * 125 | /+ 100 > _eb_est } | { _eb_est > _eb_est } ]
+  _eb_est
+]
+
+# 6. Deterministic Decoder Strategy Selector
+# codecId: 1=HEVC, 2=AV1, 3=VP9, 4=H264, 5=MPEG2/4, 6=OTHER
+# Returns: 0=HW_ZERO_COPY_HDR, 1=HW_MEDIACODEC, 2=HYBRID_HW_SW, 3=SW_MULTITHREAD
+::selectDecoderMode(resTier, hdrFlags, hwAvailable, codecId) [
+  resTier > _sd_tier
+  hdrFlags > _sd_hdr
+  hwAvailable > _sd_hw
+  codecId > _sd_cid
+  3 > _sd_mode
+  _sd_hw | ? [ > 0 : {
+    _sd_hdr | ? [ > 0 : {
+      _sd_tier | ? [ >= 4 : { 0 > _sd_mode } | { 1 > _sd_mode } ]
+    } | {
+      _sd_tier | ? [ >= 4 : { 0 > _sd_mode } | {
+        _sd_cid | ? [ <= 4 : { 1 > _sd_mode } | { 2 > _sd_mode } ]
+      } ]
+    } ]
+  } | { 3 > _sd_mode } ]
+  _sd_mode
+]
+
+# 7. Overflow-Safe Clamped Seek Target Calculator (ms)
+::computeSeekTargetMs(currentMs, durationMs, deltaMs) [
+  currentMs | + deltaMs > _sk_t
+  durationMs > _sk_d
+  _sk_t | ? [ < 0 : { 0 > _sk_t } | { _sk_t > _sk_t } ]
+  _sk_d | ? [ > 0 : {
+    _sk_t | ? [ > _sk_d : { _sk_d > _sk_t } | { _sk_t > _sk_t } ]
+  } | { _sk_t > _sk_t } ]
+  _sk_t
+]
+
+# 8. Adaptive Scrubbing Step Calculator (ms)
+::computeAdaptiveSeekStepMs(durationMs, velocityPx) [
+  durationMs > _as_d
+  velocityPx > _as_v
+  _as_v | ? [ < 0 : { 0 | - _as_v > _as_v } | { _as_v > _as_v } ]
+  10000 > _as_step
+  _as_d | ? [ > 3600000 : { 30000 > _as_step } | {
+    _as_d | ? [ > 900000 : { 15000 > _as_step } | {
+      _as_d | ? [ < 120000 : { 5000 > _as_step } | { 10000 > _as_step } ]
+    } ]
+  } ]
+  _as_v | ? [ > 2400 : { _as_step | * 2 > _as_step } | { _as_step > _as_step } ]
+  _as_step
+]
+
+# 9. Gesture Volume / Brightness Level Mapper (0..maxLevel)
+::computeGestureLevel(startLevel, deltaPx, spanPx, maxLevel) [
+  startLevel > _gl_st
+  deltaPx > _gl_dp
+  spanPx > _gl_sp
+  maxLevel > _gl_mx
+  _gl_sp | ? [ <= 0 : { 1000 > _gl_sp } | { _gl_sp > _gl_sp } ]
+  _gl_dp | * _gl_mx | / _gl_sp > _gl_chg
+  _gl_st | + _gl_chg > _gl_out
+  _gl_out | ? [ < 0 : { 0 > _gl_out } | {
+    _gl_out | ? [ > _gl_mx : { _gl_mx > _gl_out } | { _gl_out > _gl_out } ]
+  } ]
+  _gl_out
+]
+
+# 10. Precision Subtitle Timestamp Synchronizer (ms)
+::adjustSubtitlePtsMs(ptsMs, delayMs, speedX100) [
+  ptsMs > _st_p
+  delayMs > _st_d
+  speedX100 > _st_sp
+  _st_sp | ? [ <= 0 : { 100 > _st_sp } | { _st_sp > _st_sp } ]
+  _st_p | * 100 | / _st_sp | + _st_d > _st_out
+  _st_out | ? [ < 0 : { 0 > _st_out } | { _st_out > _st_out } ]
+  _st_out
+]
+
+# 11. 10-Band Audio Equalizer Curve Generator (millibels, -2000..+2000)
+# presetId: 0=Flat, 1=Cinema, 2=BassBoost, 3=Vocal, 4=Night, 5=HiRes
+::computeEqBandMillibel(bandIdx, presetId, preampMb) [
+  bandIdx > _eq_b
+  presetId > _eq_p
+  preampMb > _eq_pre
+  0 > _eq_g
+  # Cinema preset: warm lows, clear dialogue mids, crisp highs
+  _eq_p | ? [ == 1 : {
+    _eq_b | ? [ <= 1 : { 450 > _eq_g } | {
+      _eq_b | ? [ <= 3 : { 150 > _eq_g } | {
+        _eq_b | ? [ <= 6 : { 300 > _eq_g } | { 350 > _eq_g } ]
+      } ]
+    } ]
+  } | {
+    # Bass Boost preset
+    _eq_p | ? [ == 2 : {
+      _eq_b | ? [ <= 2 : { 750 > _eq_g } | {
+        _eq_b | ? [ <= 4 : { 200 > _eq_g } | { 0 > _eq_g } ]
+      } ]
+    } | {
+      # Vocal Clarity preset
+      _eq_p | ? [ == 3 : {
+        _eq_b | ? [ <= 2 : { -200 > _eq_g } | {
+          _eq_b | ? [ <= 6 : { 550 > _eq_g } | { 150 > _eq_g } ]
+        } ]
+      } | {
+        # Night Mode preset (attenuate booming lows, lift dialogue)
+        _eq_p | ? [ == 4 : {
+          _eq_b | ? [ <= 2 : { -500 > _eq_g } | {
+            _eq_b | ? [ <= 6 : { 400 > _eq_g } | { -150 > _eq_g } ]
+          } ]
+        } | {
+          # Hi-Res / Studio V-Curve
+          _eq_p | ? [ == 5 : {
+            _eq_b | ? [ <= 1 : { 300 > _eq_g } | {
+              _eq_b | ? [ >= 7 : { 400 > _eq_g } | { 50 > _eq_g } ]
+            } ]
+          } | { 0 > _eq_g } ]
+        } ]
+      } ]
+    } ]
+  } ]
+  _eq_g | + _eq_pre > _eq_out
+  _eq_out | ? [ < -2000 : { -2000 > _eq_out } | {
+    _eq_out | ? [ > 2000 : { 2000 > _eq_out } | { _eq_out > _eq_out } ]
+  } ]
+  _eq_out
+]
+
+# 12. HDR10 PQ / Reinhard Tone-Mapping Curve (nits)
+# Maps input luminance (0..10000 nits) into display peak luminance (e.g. 400..2000 nits)
+::computeHdrToneMapNits(inputNits, maxDisplayNits, peakContentNits) [
+  inputNits > _tm_in
+  maxDisplayNits > _tm_disp
+  peakContentNits > _tm_peak
+  _tm_disp | ? [ <= 0 : { 400 > _tm_disp } | { _tm_disp > _tm_disp } ]
+  _tm_peak | ? [ <= 0 : { 1000 > _tm_peak } | { _tm_peak > _tm_peak } ]
+  _tm_in | ? [ <= 0 : { 0 > _tm_out } | {
+    # Reinhard extended curve: out = (in * maxDisp) / (in + maxDisp) scaled by peak headroom
+    _tm_in | * _tm_disp > _tm_num
+    _tm_in | + _tm_disp > _tm_den
+    _tm_num | /+ _tm_den > _tm_out
+    # Boost midtones slightly when peakContent > maxDisplay
+    _tm_peak | ? [ > _tm_disp : {
+      _tm_out | * 115 | /+ 100 > _tm_out
+    } | { _tm_out > _tm_out } ]
+    _tm_out | ? [ > _tm_disp : { _tm_disp > _tm_out } | { _tm_out > _tm_out } ]
+  } ]
+  _tm_out
+]
+
+# 13. Native Media Container Magic-Byte Sniffer
+# Returns: 1=MKV/WebM, 2=MP4/MOV, 3=AVI, 4=FLV, 5=MPEG-TS, 6=OGG, 7=WMV/ASF, 0=UNKNOWN
+::sniffContainerMagic(b0, b1, b2, b3, b4, b5) [
+  b0 > _sm_0
+  b1 > _sm_1
+  b2 > _sm_2
+  b3 > _sm_3
+  b4 > _sm_4
+  b5 > _sm_5
+  0 > _sm_fmt
+  # EBML (MKV / WebM): 0x1A 0x45 0xDF 0xA3
+  _sm_0 | ? [ == 0x1A : {
+    _sm_1 | ? [ == 0x45 : {
+      _sm_2 | ? [ == 0xDF : {
+        _sm_3 | ? [ == 0xA3 : { 1 > _sm_fmt } | { _sm_fmt > _sm_fmt } ]
+      } | { _sm_fmt > _sm_fmt } ]
+    } | { _sm_fmt > _sm_fmt } ]
+  } | { _sm_fmt > _sm_fmt } ]
+  # ISO BMFF (MP4 / MOV / 3GP): byte[4..5] == 'f' 't' (0x66 0x74)
+  _sm_fmt | ? [ == 0 : {
+    _sm_4 | ? [ == 0x66 : {
+      _sm_5 | ? [ == 0x74 : { 2 > _sm_fmt } | { _sm_fmt > _sm_fmt } ]
+    } | { _sm_fmt > _sm_fmt } ]
+  } | { _sm_fmt > _sm_fmt } ]
+  # RIFF (AVI / WAV): 'R' 'I' 'F' 'F' (0x52 0x49 0x46 0x46)
+  _sm_fmt | ? [ == 0 : {
+    _sm_0 | ? [ == 0x52 : {
+      _sm_1 | ? [ == 0x49 : {
+        _sm_2 | ? [ == 0x46 : {
+          _sm_3 | ? [ == 0x46 : { 3 > _sm_fmt } | { _sm_fmt > _sm_fmt } ]
+        } | { _sm_fmt > _sm_fmt } ]
+      } | { _sm_fmt > _sm_fmt } ]
+    } | { _sm_fmt > _sm_fmt } ]
+  } | { _sm_fmt > _sm_fmt } ]
+  # FLV: 'F' 'L' 'V' (0x46 0x4C 0x56)
+  _sm_fmt | ? [ == 0 : {
+    _sm_0 | ? [ == 0x46 : {
+      _sm_1 | ? [ == 0x4C : {
+        _sm_2 | ? [ == 0x56 : { 4 > _sm_fmt } | { _sm_fmt > _sm_fmt } ]
+      } | { _sm_fmt > _sm_fmt } ]
+    } | { _sm_fmt > _sm_fmt } ]
+  } | { _sm_fmt > _sm_fmt } ]
+  # MPEG-TS sync byte: 0x47
+  _sm_fmt | ? [ == 0 : {
+    _sm_0 | ? [ == 0x47 : { 5 > _sm_fmt } | { _sm_fmt > _sm_fmt } ]
+  } | { _sm_fmt > _sm_fmt } ]
+  # OggS: 0x4F 0x67 0x67 0x53
+  _sm_fmt | ? [ == 0 : {
+    _sm_0 | ? [ == 0x4F : {
+      _sm_1 | ? [ == 0x67 : {
+        _sm_2 | ? [ == 0x67 : {
+          _sm_3 | ? [ == 0x53 : { 6 > _sm_fmt } | { _sm_fmt > _sm_fmt } ]
+        } | { _sm_fmt > _sm_fmt } ]
+      } | { _sm_fmt > _sm_fmt } ]
+    } | { _sm_fmt > _sm_fmt } ]
+  } | { _sm_fmt > _sm_fmt } ]
+  # ASF / WMV: 0x30 0x26 0xB2 0x75
+  _sm_fmt | ? [ == 0 : {
+    _sm_0 | ? [ == 0x30 : {
+      _sm_1 | ? [ == 0x26 : {
+        _sm_2 | ? [ == 0xB2 : {
+          _sm_3 | ? [ == 0x75 : { 7 > _sm_fmt } | { _sm_fmt > _sm_fmt } ]
+        } | { _sm_fmt > _sm_fmt } ]
+      } | { _sm_fmt > _sm_fmt } ]
+    } | { _sm_fmt > _sm_fmt } ]
+  } | { _sm_fmt > _sm_fmt } ]
+  _sm_fmt
+]
+
+# 14. Native FNV-1a 32-Bit Hash for DirectByteBuffer Media Cache Keys
+::hashMediaKey(ptr, len) [
+  2166136261 > _hm_h
+  ptr > _hm_p
+  len > _hm_n
+  _hm_n | @ [ > 0 :
+    _hm_p | [1 > _hm_b
+    _hm_h | ^ _hm_b | * 16777619 | & 0xFFFFFFFF > _hm_h
+    _hm_p | + 1 > _hm_p
+    _hm_n | - 1 > _hm_n
+  ]
+  _hm_h
+]
+
+# 15. 64-Bit Integer Media Bitrate Calculator (Kbps)
+::computeBitrateKbps(fileBytes, durationMs) [
+  fileBytes > _cb_b
+  durationMs > _cb_d
+  0 > _cb_out
+  _cb_d | ? [ > 0 : {
+    _cb_b | * 8 | /+ _cb_d > _cb_out
+  } | { 0 > _cb_out } ]
+  _cb_out
+]
+
+# 16. Zero-Allocation Scrub Progress (0..1000 permille)
+::computeScrubProgressPermille(posMs, durMs) [
+  posMs > _sp_p
+  durMs > _sp_d
+  0 > _sp_out
+  _sp_d | ? [ > 0 : {
+    _sp_p | ? [ > 0 : {
+      _sp_p | * 1000 | /+ _sp_d > _sp_out
+      _sp_out | ? [ > 1000 : { 1000 > _sp_out } | { _sp_out > _sp_out } ]
+    } | { 0 > _sp_out } ]
+  } | { 0 > _sp_out } ]
+  _sp_out
+]
+
+# 17. Optimal Display Refresh Rate Matcher (24/30/60/120fps cadence)
+::computeDisplayRefreshHz(fpsX100, maxDisplayHz) [
+  fpsX100 > _dr_fps
+  maxDisplayHz > _dr_max
+  _dr_max | ? [ < 60 : { 60 > _dr_max } | { _dr_max > _dr_max } ]
+  60 > _dr_out
+  # 24fps or 60fps on 120Hz panel -> 120Hz eliminates 3:2 pulldown judder
+  _dr_max | ? [ >= 120 : {
+    _dr_fps | ? [ >= 5500 : { 120 > _dr_out } | {
+      _dr_fps | ? [ <= 2500 : { 120 > _dr_out } | { 60 > _dr_out } ]
+    } ]
+  } | { 60 > _dr_out } ]
+  _dr_out
+]
+
+# 18. Low-Overhead Adaptive Cache Window (ms)
+# Balances RAM footprint for 8K local files vs jitter resilience for streams
+::computeCacheWindowMs(resTier, isNetwork, bitrateKbps) [
+  resTier > _cw_t
+  isNetwork > _cw_net
+  bitrateKbps > _cw_br
+  400 > _cw_ms
+  _cw_net | ? [ > 0 : {
+    1200 > _cw_ms
+    _cw_t | ? [ >= 4 : { 2000 > _cw_ms } | { _cw_ms > _cw_ms } ]
+    _cw_br | ? [ > 40000 : { 2500 > _cw_ms } | { _cw_ms > _cw_ms } ]
+  } | {
+    # Tight local buffer keeps memory low and seek latency instant
+    _cw_t | ? [ >= 5 : { 500 > _cw_ms } | {
+      _cw_t | ? [ >= 4 : { 400 > _cw_ms } | { 300 > _cw_ms } ]
+    } ]
+  } ]
+  _cw_ms
+]
+
+# 19. Aspect-Preserving Thumbnail Dimension Packer: returns (w << 16) | h
+::computeThumbnailDims(srcW, srcH, maxPx) [
+  srcW > _td_w
+  srcH > _td_h
+  maxPx > _td_m
+  _td_m | ? [ < 64 : { 240 > _td_m } | { _td_m > _td_m } ]
+  _td_m > _td_ow
+  _td_m | * 9 | /+ 16 > _td_oh
+  _td_w | ? [ > 0 : {
+    _td_h | ? [ > 0 : {
+      _td_w | ? [ >= _td_h : {
+        _td_m > _td_ow
+        _td_h | * _td_m | /+ _td_w > _td_oh
+      } | {
+        _td_m > _td_oh
+        _td_w | * _td_m | /+ _td_h > _td_ow
+      } ]
+    } | { _td_ow > _td_ow } ]
+  } | { _td_ow > _td_ow } ]
+  _td_ow | ? [ < 32 : { 32 > _td_ow } | { _td_ow > _td_ow } ]
+  _td_oh | ? [ < 32 : { 32 > _td_oh } | { _td_oh > _td_oh } ]
+  _td_ow | << 16 | || _td_oh
+]
+
